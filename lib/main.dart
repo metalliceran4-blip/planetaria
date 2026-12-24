@@ -447,9 +447,11 @@ class _S extends State<Home> {
   final used = <int>{};
   int sel = -1;
   bool info = true;
+  String ver = '';
   @override
   void initState() {
     super.initState();
+    PackageInfo.fromPlatform().then((p) { if (mounted) setState(() => ver = p.version); });
     WidgetsBinding.instance.addPostFrameCallback((_) => checkUpdate());
   }
   void gen() {
@@ -480,36 +482,48 @@ class _S extends State<Home> {
     });
   }
   void msg(String t) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t)));
-  Future<void> checkUpdate() async {
+  Future<void> checkUpdate({bool manual = false}) async {
     try {
       final cur = (await PackageInfo.fromPlatform()).version;
-      final r = await http.get(Uri.parse('https://api.github.com/repos/$repo/releases/latest'));
+      final r = await http.get(
+          Uri.parse('https://api.github.com/repos/$repo/releases/latest'),
+          headers: {'Accept': 'application/vnd.github+json', 'User-Agent': 'Planetaria'})
+          .timeout(const Duration(seconds: 15));
+      if (r.statusCode != 200) throw Exception('GitHub a répondu ${r.statusCode}');
       final j = jsonDecode(r.body);
       final last = (j['tag_name'] as String).replaceFirst('v', '');
       List<int> p(String v) => v.split('.').map(int.parse).toList();
       final a = p(last), b = p(cur);
       bool newer = false;
-      for (int i = 0; i < 3; i++) { if (a[i] != b[i]) { newer = a[i] > b[i]; break; } }
-      if (newer && mounted) {
-        final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
-          title: Text('Version $last disponible'),
-          content: Text('Vous avez la $cur. Installer la mise a jour ?'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Plus tard')),
-            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Installer')),
-          ]));
-        if (ok == true) {
-          final assets = (j['assets'] as List).cast<Map>();
-          final ext = Platform.isAndroid ? '.apk' : '.zip';
-          final a1 = assets.firstWhere((x) => (x['name'] as String).endsWith(ext));
-          await launchUrl(Uri.parse(a1['browser_download_url']), mode: LaunchMode.externalApplication);
-        }
+      for (int i = 0; i < 3; i++) {
+        if (a[i] != b[i]) { newer = a[i] > b[i]; break; }
       }
-    } catch (e, st) { logErr(e, st); }
+      if (!newer) {
+        if (manual && mounted) msg('Vous avez la dernière version ($cur).');
+        return;
+      }
+      if (!mounted) return;
+      final ok = await showDialog<bool>(context: context, builder: (_) => AlertDialog(
+        title: Text('Version $last disponible'),
+        content: Text('Vous avez la $cur. Installer la mise à jour ?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Plus tard')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Installer')),
+        ]));
+      if (ok == true) {
+        final assets = (j['assets'] as List).cast<Map>();
+        final ext = Platform.isAndroid ? '.apk' : '.zip';
+        final a1 = assets.firstWhere((x) => (x['name'] as String).endsWith(ext));
+        await launchUrl(Uri.parse(a1['browser_download_url']), mode: LaunchMode.externalApplication);
+      }
+    } catch (e, st) {
+      logErr(e, st);
+      if (manual && mounted) msg('Recherche impossible : $e');
+    }
   }
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Planetaria')),
+    appBar: AppBar(title: Text('Planetaria $ver')),
     body: Column(children: [
       Expanded(child: Center(child: AspectRatio(aspectRatio: 210 / 297,
           child: CustomPaint(painter: PlanetPainter(seed, sel, info))))),
@@ -520,6 +534,7 @@ class _S extends State<Home> {
       Padding(padding: const EdgeInsets.all(12), child: Wrap(spacing: 8, children: [
         FilledButton.icon(onPressed: gen, icon: const Icon(Icons.public), label: const Text('Nouvelle planete')),
         OutlinedButton.icon(onPressed: save, icon: const Icon(Icons.save), label: const Text('Sauvegarder')),
+        OutlinedButton.icon(onPressed: () => checkUpdate(manual: true), icon: const Icon(Icons.system_update), label: const Text('Mise à jour')),
         OutlinedButton.icon(onPressed: printIt, icon: const Icon(Icons.print), label: const Text('Imprimer')),
       ])),
     ]),
