@@ -1,0 +1,96 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+env:
+  REPO: ${{ github.repository }}
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - name: Preparer
+        run: |
+          VER=${GITHUB_REF_NAME#v}
+          flutter create . --project-name planetaria --platforms=android,windows --org fr.planetaria
+          sed -i "s#REPO_PLACEHOLDER#$REPO#" lib/main.dart
+          sed -i "s/^version:.*/version: $VER+${{ github.run_number }}/" pubspec.yaml
+          sed -i 's#<application#<uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>\n    <application#' android/app/src/main/AndroidManifest.xml
+          flutter pub get
+          dart run flutter_launcher_icons
+      - name: Signature stable
+        run: |
+          mkdir -p ~/.android /tmp/sg && cd /tmp/sg
+          git init -q
+          git remote add origin https://x-access-token:${{ github.token }}@github.com/$REPO.git
+          if git fetch -q origin signing 2>/dev/null; then
+            git checkout -q FETCH_HEAD
+          else
+            keytool -genkeypair -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Planetaria"
+            git config user.name planetaria
+            git config user.email planetaria@users.noreply.github.com
+            git checkout -q -b signing
+            git add debug.keystore
+            git commit -q -m keystore
+            git push -q origin signing
+          fi
+          cp debug.keystore ~/.android/debug.keystore
+      - name: Analyse
+        run: flutter analyze lib || true
+      - name: Build APK
+        run: |
+          VER=${GITHUB_REF_NAME#v}
+          flutter build apk --release --build-name=$VER
+          mkdir dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/Planetaria.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: dist/* }
+  qr:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          pip install "qrcode[pil]"
+          mkdir dist
+          python -c "import os,qrcode;qrcode.make('https://github.com/'+os.environ['REPO']+'/releases/latest/download/Planetaria.apk', box_size=12, border=4).save('dist/QR-APK.png')"
+      - uses: actions/upload-artifact@v4
+        with: { name: qr, path: dist/* }
+  windows:
+    runs-on: windows-latest
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with: { channel: stable }
+      - name: Build Windows
+        run: |
+          VER=${GITHUB_REF_NAME#v}
+          flutter create . --project-name planetaria --platforms=android,windows --org fr.planetaria
+          sed -i "s#REPO_PLACEHOLDER#$REPO#" lib/main.dart
+          sed -i "s/^version:.*/version: $VER+${{ github.run_number }}/" pubspec.yaml
+          flutter pub get
+          dart run flutter_launcher_icons
+          flutter analyze lib || true
+          flutter build windows --release --build-name=$VER
+          echo "$VER" > build/windows/x64/runner/Release/VERSION.txt
+          mkdir dist
+          powershell -Command "Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath dist/Planetaria-windows-$VER.zip"
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: dist/* }
+  release:
+    needs: [android, windows, qr]
+    if: ${{ !cancelled() && (needs.android.result == 'success' || needs.windows.result == 'success') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: Planetaria ${{ github.ref_name }}
+          files: dist/*
